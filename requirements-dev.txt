@@ -1,0 +1,4 @@
+
+-r app/requirements.txt
+-r recovery/requirements.txt
+pytest==9.2.0

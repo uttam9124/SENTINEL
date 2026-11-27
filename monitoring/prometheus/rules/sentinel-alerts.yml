@@ -1,0 +1,39 @@
+groups:
+  - name: sentinel-application-alerts
+    interval: 15s
+
+    rules:
+      - alert: SentinelApplicationUnhealthy
+        expr: sentinel_application_health == 0
+        for: 30s
+        labels:
+          severity: critical
+          service: sentinel
+        annotations:
+          summary: "SENTINEL application is unhealthy"
+          description: "Application health has been unhealthy for at least 30 seconds."
+
+      - alert: SentinelServiceDown
+        expr: up{job="sentinel-app"} == 0
+        for: 30s
+        labels:
+          severity: critical
+          service: sentinel
+        annotations:
+          summary: "SENTINEL monitoring target is down"
+          description: "Prometheus cannot scrape the SENTINEL application."
+
+      - alert: SentinelHighErrorRate
+        expr: |
+          (
+            sum(rate(sentinel_http_requests_total{job="sentinel-app",status=~"5.."}[2m]))
+            /
+            sum(rate(sentinel_http_requests_total{job="sentinel-app"}[2m]))
+          ) > 0.10
+        for: 1m
+        labels:
+          severity: warning
+          service: sentinel
+        annotations:
+          summary: "High HTTP error rate detected"
+          description: "HTTP 5xx error ratio has exceeded 10 percent."

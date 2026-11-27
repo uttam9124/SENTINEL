@@ -1,0 +1,191 @@
+
+name: sentinel
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sentinel-app:v2
+    container_name: sentinel-container
+
+    ports:
+      - "127.0.0.1:8000:8000"
+
+    environment:
+      APP_ENV: staging
+      ENABLE_SIMULATION: "true"
+
+    restart: unless-stopped
+
+    mem_limit: 256m
+    cpus: 0.5
+
+    networks:
+      - sentinel-network
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    container_name: sentinel-prometheus
+
+    ports:
+      - "127.0.0.1:9090:9090"
+
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+      - "--storage.tsdb.retention.size=1GB"
+
+    depends_on:
+      app:
+        condition: service_healthy
+
+    restart: unless-stopped
+
+    mem_limit: 512m
+    cpus: 0.5
+
+    networks:
+      - sentinel-network
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    container_name: sentinel-grafana
+
+    ports:
+      - "127.0.0.1:3001:3000"
+
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:?Set Grafana password in .env}"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+    depends_on:
+      prometheus:
+        condition: service_started
+
+    restart: unless-stopped
+
+    mem_limit: 512m
+    cpus: 0.5
+
+    networks:
+      - sentinel-network
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    container_name: sentinel-alertmanager
+
+    ports:
+      - "127.0.0.1:9093:9093"
+
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+      - "--storage.path=/alertmanager"
+      - "--cluster.listen-address="
+
+    volumes:
+      - ./monitoring/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./monitoring/alertmanager/webhook_token:/run/secrets/recovery_webhook_token:ro
+      - alertmanager-data:/alertmanager
+
+    restart: unless-stopped
+
+    mem_limit: 256m
+    cpus: 0.5
+
+    networks:
+      - sentinel-network
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  recovery:
+    build:
+      context: ./recovery
+      dockerfile: Dockerfile
+
+    image: sentinel-recovery:v1
+    container_name: sentinel-recovery
+
+    ports:
+      - "127.0.0.1:8080:8080"
+
+    environment:
+      SENTINEL_APP_URL: "http://app:8000"
+      RECOVERY_WEBHOOK_TOKEN: "${RECOVERY_WEBHOOK_TOKEN:?Set recovery token in .env}"
+      RECOVERY_LOG_DIR: "/app/logs"
+
+    volumes:
+      - recovery-data:/app/logs
+
+    depends_on:
+      app:
+        condition: service_started
+
+    restart: unless-stopped
+
+    mem_limit: 256m
+    cpus: 0.5
+
+    networks:
+      - sentinel-network
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  sentinel-network:
+    name: sentinel-network
+    driver: bridge
+
+volumes:
+  prometheus-data:
+    name: sentinel-prometheus-data
+
+  grafana-data:
+    name: sentinel-grafana-data
+
+  alertmanager-data:
+    name: sentinel-alertmanager-data
+
+  recovery-data:
+    name: sentinel-recovery-data

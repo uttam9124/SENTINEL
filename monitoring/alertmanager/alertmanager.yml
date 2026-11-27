@@ -1,0 +1,45 @@
+
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: "sentinel-default"
+
+  group_by:
+    - alertname
+    - service
+
+  group_wait: 10s
+  group_interval: 30s
+  repeat_interval: 5m
+
+  routes:
+    - receiver: "sentinel-recovery"
+
+      matchers:
+        - 'alertname="SentinelApplicationUnhealthy"'
+        - 'severity="critical"'
+        - 'service="sentinel"'
+        - 'environment="staging"'
+        - 'project="sentinel"'
+
+      group_wait: 5s
+      group_interval: 30s
+      repeat_interval: 2m
+
+receivers:
+  - name: "sentinel-default"
+
+  - name: "sentinel-recovery"
+
+    webhook_configs:
+      - url: "http://recovery:8080/webhook"
+
+        send_resolved: true
+
+        max_alerts: 1
+
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /run/secrets/recovery_webhook_token
