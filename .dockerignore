@@ -21,3 +21,4 @@ scripts/
 README.md
 requirements-dev.txt
 pytest.ini
+rollback/

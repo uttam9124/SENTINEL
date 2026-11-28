@@ -1,0 +1,161 @@
+name: SENTINEL Rollback CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rollback-validation:
+    name: Automated Deployment and Rollback Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Validate Scripts
+        run: |
+          bash -n scripts/deploy.sh
+          bash -n scripts/health_check.sh
+          bash -n scripts/rollback.sh
+          python -m py_compile scripts/deployment_report.py
+          python -m py_compile rollback/stable/app.py
+          python -m py_compile rollback/faulty/app.py
+
+      - name: Prepare Scripts
+        run: |
+          chmod +x scripts/deploy.sh
+          chmod +x scripts/health_check.sh
+          chmod +x scripts/rollback.sh
+          mkdir -p rollback/reports
+
+      - name: Build Stable Docker Image
+        run: |
+          docker build \
+            -f rollback/stable/Dockerfile \
+            -t sentinel-rollback:1.0.0 \
+            rollback/
+
+      - name: Build Faulty Docker Image
+        run: |
+          docker build \
+            -f rollback/faulty/Dockerfile \
+            -t sentinel-rollback:2.0.0 \
+            rollback/
+
+      - name: Deploy Stable Baseline
+        run: |
+          ./scripts/deploy.sh 1.0.0
+          ./scripts/health_check.sh 1.0.0
+
+          docker inspect \
+            --format '{{.Image}}' \
+            sentinel-rollback-app \
+            > rollback/reports/baseline-image-id.txt
+
+      - name: Test Successful Deployment
+        run: |
+          ./scripts/rollback.sh 1.0.0
+
+      - name: Test Automatic Rollback
+        run: |
+          EXIT_CODE=0
+
+          ./scripts/rollback.sh 2.0.0 || EXIT_CODE=$?
+
+          if [ "$EXIT_CODE" -ne 1 ]; then
+              echo "Unexpected exit code: $EXIT_CODE"
+              exit 1
+          fi
+
+          echo "Faulty deployment rejected successfully"
+
+      - name: Verify Restored Application
+        run: |
+          ./scripts/health_check.sh 1.0.0
+
+          CURRENT_IMAGE_ID=$(docker inspect \
+            --format '{{.Image}}' \
+            sentinel-rollback-app)
+
+          BASELINE_IMAGE_ID=$(cat \
+            rollback/reports/baseline-image-id.txt)
+
+          if [ "$CURRENT_IMAGE_ID" != "$BASELINE_IMAGE_ID" ]; then
+              echo "Original image verification FAILED"
+              exit 1
+          fi
+
+          echo "Original Docker image restored successfully"
+
+      - name: Validate Deployment Reports
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report_file = Path(
+              "rollback/reports/deployments.jsonl"
+          )
+
+          reports = [
+              json.loads(line)
+              for line in report_file.read_text().splitlines()
+              if line.strip()
+          ]
+
+          assert len(reports) == 2
+
+          success, rollback = reports
+
+          assert success["status"] == "DEPLOYMENT_SUCCESS"
+          assert success["exit_code"] == 0
+          assert success["active_version"] == "1.0.0"
+
+          assert rollback["status"] == "ROLLBACK_SUCCESS"
+          assert rollback["previous_version"] == "1.0.0"
+          assert rollback["target_version"] == "2.0.0"
+          assert rollback["active_version"] == "1.0.0"
+          assert rollback["exit_code"] == 1
+
+          print("All deployment reports validated")
+          PY
+
+      - name: Upload Deployment Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sentinel-rollback-reports
+          path: rollback/reports/
+          retention-days: 7
+
+      - name: Cleanup Test Container
+        if: always()
+        run: |
+          docker rm -f sentinel-rollback-app || true
+
+      - name: Rollback CI Success Summary
+        if: success()
+        run: |
+          echo "======================================"
+          echo " SENTINEL ROLLBACK CI SUCCESSFUL"
+          echo "======================================"
+          echo "Stable deployment: PASSED"
+          echo "Faulty release detection: PASSED"
+          echo "Automatic rollback: PASSED"
+          echo "Original image verification: PASSED"
+          echo "Deployment reporting: PASSED"
