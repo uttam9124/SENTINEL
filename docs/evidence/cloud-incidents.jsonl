@@ -1,0 +1,2 @@
+{"timestamp": "2026-11-30T23:08:57.452595+00:00", "alertname": "SentinelApplicationUnhealthy", "fingerprint": "b52ad443b4c3e417", "status": "RECOVERY_SUCCESS", "message": "Application health restored automatically", "duration_seconds": 0.01}
+{"timestamp": "2026-11-30T23:09:27.440975+00:00", "alertname": "SentinelApplicationUnhealthy", "fingerprint": "b52ad443b4c3e417", "status": "ALERT_RESOLVED", "message": "No recovery action required", "duration_seconds": 0}

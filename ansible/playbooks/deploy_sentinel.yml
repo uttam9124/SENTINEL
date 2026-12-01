@@ -1,0 +1,133 @@
+---
+- name: Deploy SENTINEL on AWS EC2
+  hosts: sentinel_servers
+  become: true
+  gather_facts: true
+
+  vars:
+    project_dir: /opt/sentinel
+    repository_url: https://github.com/uttam9124/SENTINEL.git
+    repository_version: e2f6492
+
+  tasks:
+    - name: Create deployment directory
+      ansible.builtin.file:
+        path: "{{ project_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Download SENTINEL source code
+      ansible.builtin.git:
+        repo: "{{ repository_url }}"
+        dest: "{{ project_dir }}"
+        version: "{{ repository_version }}"
+        update: true
+        force: false
+
+    - name: Generate secure environment credentials
+      ansible.builtin.shell: |
+        umask 077
+        python3 - <<'PY'
+        import secrets
+        from pathlib import Path
+
+        path = Path(".env")
+        content = (
+            "GRAFANA_ADMIN_PASSWORD="
+            + secrets.token_hex(24)
+            + "\n"
+            + "RECOVERY_WEBHOOK_TOKEN="
+            + secrets.token_hex(32)
+            + "\n"
+        )
+
+        with path.open("x") as file:
+            file.write(content)
+        PY
+      args:
+        chdir: "{{ project_dir }}"
+        creates: "{{ project_dir }}/.env"
+      no_log: true
+
+    - name: Protect environment file
+      ansible.builtin.file:
+        path: "{{ project_dir }}/.env"
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Configure Alertmanager webhook token
+      ansible.builtin.shell: |
+        set -eu
+        umask 077
+        python3 - <<'PY'
+        from pathlib import Path
+        import os
+
+        env = dict(
+            line.split("=", 1)
+            for line in Path(".env").read_text().splitlines()
+            if "=" in line
+        )
+
+        token = env["RECOVERY_WEBHOOK_TOKEN"]
+        path = Path("monitoring/alertmanager/webhook_token")
+        temporary = path.with_suffix(".tmp")
+
+        temporary.write_text(token)
+        os.chown(temporary, 0, 65534)
+        os.chmod(temporary, 0o640)
+        os.replace(temporary, path)
+        PY
+      args:
+        chdir: "{{ project_dir }}"
+        creates: "{{ project_dir }}/monitoring/alertmanager/webhook_token"
+      no_log: true
+
+    - name: Protect Alertmanager token permissions
+      ansible.builtin.file:
+        path: "{{ project_dir }}/monitoring/alertmanager/webhook_token"
+        owner: root
+        group: '65534'
+        mode: '0640'
+
+    - name: Validate Docker Compose configuration
+      ansible.builtin.command:
+        cmd: docker compose config --quiet
+        chdir: "{{ project_dir }}"
+      changed_when: false
+      no_log: true
+
+    - name: Build and deploy SENTINEL services
+      ansible.builtin.command:
+        cmd: docker compose up -d --build --wait --wait-timeout 180
+        chdir: "{{ project_dir }}"
+      register: deployment_result
+
+    - name: Verify SENTINEL application health
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8000/health
+        method: GET
+        status_code: 200
+        return_content: true
+      register: health_result
+      until: health_result.status == 200
+      retries: 10
+      delay: 5
+
+    - name: Check deployed containers
+      ansible.builtin.command:
+        cmd: docker compose ps
+        chdir: "{{ project_dir }}"
+      register: container_status
+      changed_when: false
+
+    - name: Display container status
+      ansible.builtin.debug:
+        msg: "{{ container_status.stdout_lines }}"
+
+    - name: Display deployment success
+      ansible.builtin.debug:
+        msg: "SENTINEL cloud deployment completed successfully."

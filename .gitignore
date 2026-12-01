@@ -44,3 +44,6 @@ Thumbs.db
 htmlcov/
 # Rollback runtime reports
 rollback/reports/
+
+# Ansible generated inventory
+ansible/inventory/hosts.ini
